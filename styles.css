@@ -1,3 +1,4 @@
+/* hi */
 /* bg */
 body {
   background: linear-gradient(to bottom, #353535, #0D0D0D);
@@ -41,8 +42,26 @@ hr {
   border-top: 2px dashed #FFFFFFB0;
   width: 100%;
 }
+/*links*/
 a {
   color: #848BD9;
   font-size: 16px;
+  display: block;
+  margin: 8px 0;
+}
+/*button*/
+button, .linkbutton {
+  background-color: #535353;
+  color: #FFFFFF;
+  border: none;
+  border-radius: 4px;
+  padding: 10px 20px;
+  font-family: monspace;
+  font-size: 16px;
+  display: block;
+  margin: 8px 0;
+}
+button:active, .linkbutton:active {
+  background-color: #6F6F6F;
 }
 /*end*/
