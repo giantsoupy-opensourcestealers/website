@@ -7,10 +7,11 @@ const score = document.getElementById("skor")
 const start = document.getElementById("start")
 // -b is for ball
 let xb = 195
+let lxb = xb
 let yb = 145
 let vxb = 1
 let vyb = 1
-let speed = 5
+let speed = 10
 // -p pong
 let yp = 100
 let vyp = 1
@@ -19,13 +20,15 @@ let skor = 0 // we flex if high
 score.textContent = "Score: " + skor
 // game togle
 let gametoggle = null
+// failsafe bug
+let fsbug = 0
 
 function startvalues() {
   xb = 195
   yb = 145
   vxb = 1
   vyb = 1
-  speed = 5
+  speed = 10
   yp = 100
   vyp = 1
   
@@ -44,7 +47,7 @@ function paint() {
 
 function think() {
   // call me the mathematician because i do math
-  
+  lxb = xb
   xb = xb + vxb*speed
   yb = yb + vyb*speed
   yp = yp + vyp*speed
@@ -67,6 +70,12 @@ function think() {
   if (yp < 0) {
     vyp = 0
     yp = 0
+  }
+  if (lxb > 50 && xb < 50 && fsbug == 0) {
+    xb = 55
+    fsbug = 1
+  } else if (lxb > 50 && xb < 50 ) {
+    fsbug = 0
   }
   if (xb > 50 && xb < 65 && yb > yp && yb < yp+100) {
     vxb = 1

@@ -1,0 +1,332 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Seed Finder</title>
+<link rel="stylesheet" href="/styles.css">
+<style>
+body { color:white; }
+textarea,input {
+  box-sizing:border-box;
+  width:100%;
+  padding:10px;
+  margin:6px 0;
+  background:#292929;
+  color:white;
+  border:1px solid #777;
+  border-radius:4px;
+  font-family:monospace;
+}
+textarea { min-height:180px; resize:vertical; }
+button { cursor:pointer; }
+#progress { overflow-wrap:anywhere; color:#ddd; }
+#results { white-space:pre-wrap; overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+<div class="main">
+<h1>Seed Finder</h1>
+<h2>PCG seed recovery experiment</h2>
+<hr>
+
+<div class="selections">
+<h2>1. Target image colors</h2>
+<p>Paste all 1,600 hex colors here, separated by spaces, commas, or newlines.</p>
+<textarea id="colors" placeholder="#b470d7&#10;#ba2c98&#10;#56c246"></textarea>
+<p id="colorCount">0 colors detected.</p>
+</div>
+
+<div class="selections">
+<h2>2. Verify a known seed</h2>
+<input id="verifySeed" value="8793718454171155" placeholder="Seed">
+<button id="verify">Verify all pixels</button>
+</div>
+
+<div class="selections">
+<h2>3. Search for a seed</h2>
+<p>Enter a range to search. Use decimal integers.</p>
+<label>Starting seed</label>
+<input id="startSeed" value="8793718454170000">
+<label>Ending seed</label>
+<input id="endSeed" value="8793718454172000">
+<button id="search">Start search</button>
+<button id="stop" disabled>Stop search</button>
+<p id="progress">Waiting.</p>
+</div>
+
+<div class="selections">
+<h2>Results</h2>
+<pre id="results">No results yet.</pre>
+</div>
+
+<a href="/games/">Back to Games</a>
+<a href="/">Home</a>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+
+let searching = false;
+
+function parseColors() {
+  const input = $("colors").value;
+  const matches = [...input.matchAll(/#?([0-9a-fA-F]{6})\b/g)];
+
+  return matches.map(match => {
+    const hex = match[1];
+    return [
+      parseInt(hex.slice(0,2),16),
+      parseInt(hex.slice(2,4),16),
+      parseInt(hex.slice(4,6),16)
+    ];
+  });
+}
+
+function createPCG(seed) {
+  const MASK = (1n << 64n) - 1n;
+  let state = 0n;
+
+  function next() {
+    const old = state;
+    state = (
+      old * 6364136223846793005n + 105n
+    ) & MASK;
+
+    const x = Number(
+      (((old >> 18n) ^ old) >> 27n) & 0xffffffffn
+    ) >>> 0;
+
+    const rot = Number(old >> 59n);
+
+    return (
+      (x >>> rot) |
+      (x << ((-rot) & 31))
+    ) >>> 0;
+  }
+
+  // Luau-style PCG initialization
+  next();
+  state = (state + BigInt(seed)) & MASK;
+  next();
+
+  return function(min, max) {
+    const range = BigInt(max - min + 1);
+    return min + Number(
+      (range * BigInt(next())) >> 32n
+    );
+  };
+}
+
+function generateImage(seed, count) {
+  const random = createPCG(seed);
+  const pixels = [];
+
+  for (let i = 0; i < count; i++) {
+    pixels.push([
+      random(0,255),
+      random(0,255),
+      random(0,255)
+    ]);
+  }
+
+  return pixels;
+}
+
+function comparePixels(expected, actual) {
+  let matchingChannels = 0;
+  let totalError = 0;
+  let firstMismatch = null;
+
+  for (let i = 0; i < expected.length; i++) {
+    for (let c = 0; c < 3; c++) {
+      const difference = Math.abs(
+        expected[i][c] - actual[i][c]
+      );
+
+      totalError += difference;
+
+      if (difference === 0) {
+        matchingChannels++;
+      } else if (firstMismatch === null) {
+        firstMismatch = {
+          pixel: i + 1,
+          channel: ["R","G","B"][c],
+          expected: expected[i][c],
+          actual: actual[i][c]
+        };
+      }
+    }
+  }
+
+  return {
+    matchingChannels,
+    totalChannels: expected.length * 3,
+    totalError,
+    firstMismatch
+  };
+}
+
+function showComparison(seed, expected) {
+  const generated = generateImage(seed, expected.length);
+  const result = comparePixels(expected, generated);
+
+  const percentage = (
+    result.matchingChannels /
+    result.totalChannels * 100
+  ).toFixed(4);
+
+  $("results").textContent =
+    "Seed: " + seed + "\n" +
+    "Pixels: " + expected.length + "\n" +
+    "Matching channels: " +
+      result.matchingChannels + "/" +
+      result.totalChannels + "\n" +
+    "Accuracy: " + percentage + "%\n" +
+    "Total RGB error: " + result.totalError + "\n" +
+    "First mismatch: " +
+      (result.firstMismatch
+        ? JSON.stringify(result.firstMismatch)
+        : "None — exact match!");
+
+  return result;
+}
+
+$("colors").addEventListener("input", () => {
+  const colors = parseColors();
+  $("colorCount").textContent =
+    colors.length + " colors detected. " +
+    (colors.length === 1600
+      ? "Correct 40×40 size."
+      : "Expected 1600.");
+});
+
+$("verify").addEventListener("click", () => {
+  try {
+    const colors = parseColors();
+    const seed = BigInt($("verifySeed").value.trim());
+
+    if (colors.length !== 1600) {
+      $("results").textContent =
+        "Expected 1600 colors, found " + colors.length + ".";
+      return;
+    }
+
+    showComparison(seed, colors);
+  } catch (error) {
+    $("results").textContent = "Error: " + error.message;
+  }
+});
+
+$("stop").addEventListener("click", () => {
+  searching = false;
+  $("progress").textContent = "Stopping...";
+});
+
+$("search").addEventListener("click", async () => {
+  if (searching) return;
+
+  let start, end;
+
+  try {
+    start = BigInt($("startSeed").value.trim());
+    end = BigInt($("endSeed").value.trim());
+  } catch {
+    $("progress").textContent = "Invalid seed range.";
+    return;
+  }
+
+  if (start < 0n || end < start) {
+    $("progress").textContent = "Invalid range.";
+    return;
+  }
+
+  const expected = parseColors();
+
+  if (expected.length !== 1600) {
+    $("progress").textContent =
+      "You need exactly 1600 colors before searching.";
+    return;
+  }
+
+  searching = true;
+  $("search").disabled = true;
+  $("stop").disabled = false;
+
+  const total = end - start + 1n;
+  const started = performance.now();
+  let tested = 0n;
+  let found = false;
+
+  $("results").textContent = "Searching...";
+
+  // First 12 pixels are used as a fast rejection filter.
+  const filterLength = 12;
+
+  try {
+    for (
+      let candidate = start;
+      candidate <= end && searching;
+      candidate++
+    ) {
+      const generated = generateImage(candidate, filterLength);
+
+      let possible = true;
+
+      for (let i = 0; i < filterLength && possible; i++) {
+        for (let c = 0; c < 3; c++) {
+          if (generated[i][c] !== expected[i][c]) {
+            possible = false;
+            break;
+          }
+        }
+      }
+
+      tested++;
+
+      if (possible) {
+        const result = showComparison(candidate, expected);
+
+        if (result.matchingChannels === 4800) {
+          found = true;
+          searching = false;
+          $("progress").textContent =
+            "Exact seed found: " + candidate;
+          break;
+        }
+      }
+
+      if (tested % 500n === 0n) {
+        const elapsed = (performance.now() - started) / 1000;
+        const speed = Number(tested) / Math.max(elapsed, 0.001);
+
+        $("progress").textContent =
+          "Tested: " + tested.toString() +
+          " / " + total.toString() +
+          "\nProgress: " +
+          (Number(tested) / Number(total) * 100).toFixed(6) +
+          "%\nSpeed: " + speed.toFixed(0) +
+          " candidates/second";
+
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+    }
+  } catch (error) {
+    $("progress").textContent = "Search error: " + error.message;
+  }
+
+  if (!found && searching) {
+    $("progress").textContent = "Search completed. No exact seed found.";
+  } else if (!found) {
+    $("progress").textContent +=
+      "\nTested " + tested.toString() + " candidates.";
+  }
+
+  searching = false;
+  $("search").disabled = false;
+  $("stop").disabled = true;
+});
+</script>
+</body>
+</html>
