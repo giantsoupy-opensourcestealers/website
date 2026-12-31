@@ -23,12 +23,12 @@ button:disabled{opacity:.5}
 <div class="selections">
 <h2>Generated image</h2>
 <input id="image" type="file" accept="image/*">
-<p class="small">Any image dimensions are accepted. It is resized to exactly 40×40 before analysis.</p>
+<p class="small">Any image dimensions are accepted. The complete image is stretched to exactly 40×40 before analysis.</p>
 </div>
 <div class="selections">
 <h2>Generated plain text</h2>
 <textarea id="plainText" rows="7" placeholder="Paste the generated text here. Keep spaces, punctuation, and line breaks unchanged."></textarea>
-<p class="small">Paste the visible output itself, not the logged W numbers. Supported generated characters: a–z, space, digits, -, +, and /.</p>
+<p class="small">Paste the visible output itself, not logged random values. Supported characters: a–z, spaces, digits, -, +, and /.</p>
 </div>
 <div class="selections">
 <h2>Recovery</h2>
@@ -38,9 +38,11 @@ button:disabled{opacity:.5}
 <h2>Result</h2>
 <div id="status" class="status">Waiting for image and plain text.</div>
 </div>
+<p class="small">Disclaimer: This tool was made with the assistance of AI. Results are experimental and should be independently verified.</p>
 </div>
+<script src="https://cdn.jsdelivr.net/npm/z3-solver@4.15.4/build/z3-built.js"></script>
 <script type="module">
-import { init } from "https://cdn.jsdelivr.net/npm/z3-solver@4.15.4/build/z3-built.js";
+import { init } from "https://esm.sh/z3-solver@4.15.4";
 
 const $=id=>document.getElementById(id);
 const MASK=(1n<<64n)-1n, MUL=6364136223846793005n, INC=105n;
@@ -52,9 +54,7 @@ function readImage(file){
   img.onload=()=>{
    const c=document.createElement("canvas");c.width=c.height=40;
    const x=c.getContext("2d",{willReadFrequently:true});
-   x.imageSmoothingEnabled=false;
-   // Stretch the complete source image to 40×40, as requested.
-   x.drawImage(img,0,0,40,40);
+   x.imageSmoothingEnabled=false;x.drawImage(img,0,0,40,40);
    const d=x.getImageData(0,0,40,40).data,a=[];
    for(let i=0;i<1600;i++)a.push([d[i*4],d[i*4+1],d[i*4+2]]);
    URL.revokeObjectURL(url);resolve(a);
@@ -70,7 +70,7 @@ function charInfo(ch){
  if(ch==="-")return {w:28};
  if(ch==="+")return {w:29};
  if(ch==="/")return {w:30};
- throw Error("Unsupported character "+JSON.stringify(ch)+". The generated text must use lowercase a–z, spaces, digits, -, +, or /.");
+ throw Error("Unsupported character "+JSON.stringify(ch)+". Expected lowercase a–z, spaces, digits, -, +, or /.");
 }
 function replay(seed,pixels,plain){
  let state=0n;
@@ -96,19 +96,18 @@ function replay(seed,pixels,plain){
  return out===plain;
 }
 async function solve(pixels,plain,status){
- if(plain.length>ITERATIONS)throw Error("The text is longer than 2,000 characters, so it cannot come from this generator.");
+ if(plain.length>ITERATIONS)throw Error("Text is longer than the 2,000 generated iterations can produce.");
  const info=[...plain].map(charInfo);
  status.textContent="Loading mathematical solver…";
  const Z3=await init();
  const ctx=Z3.Context("catweb_seedfinder");
- const {Solver,BitVec,BitVecVal,Int,IntVal}=ctx;
+ const {Solver,BitVec,BitVecVal,IntVal}=ctx;
  const solver=new Solver();
  const seed=BitVec.const("seed",32);
  const bv=(n,w=32)=>BitVecVal(BigInt(n).toString(),w);
  const int=n=>IntVal(n);
- const ite=(cond,a,b)=>cond.ite(a,b);
  let state=bv(0,64);
- const mul=bv(MUL,64),inc=bv(INC,64);
+ const mul=bv(MUL,64),inc=bv(INC);
  function transition(old){
   const next=old.mul(mul).add(inc);
   const shifted=old.lshr(18).xor(old).lshr(27);
@@ -122,57 +121,42 @@ async function solve(pixels,plain,status){
   const product=t.raw.zeroExt(32).mul(bv(range,64));
   return {value:product.extract(63,32).add(bv(min)),state:t.state};
  }
- // Luau's seed argument is a signed 32-bit integer sign-extended into PCG state.
  let warm=transition(state);state=warm.state;
  state=state.add(seed.signExt(32));
  warm=transition(state);state=warm.state;
 
- // The image consumes 4,800 random(0,255) calls before text generation.
  for(let i=0;i<1600;i++){
   for(let c=0;c<3;c++){
    const t=transition(state);state=t.state;
    const v=pixels[i][c],lo=BigInt(v)*16777216n,hi=BigInt(v+1)*16777216n-1n;
    const raw=t.raw.zeroExt(32);
-   solver.add(raw.uge(bv(lo,64)));
-   solver.add(raw.ule(bv(hi,64)));
+   solver.add(raw.uge(bv(lo,64)));solver.add(raw.ule(bv(hi,64)));
   }
   if((i&127)===0){status.textContent="Encoding image constraints: "+(i+1)+"/1600 pixels…";await new Promise(r=>setTimeout(r,0));}
  }
- // Match the plain text while allowing invisible W=-1 iterations.
- // Each iteration either emits nothing, or must emit the next expected character.
  let pos=int(0);
  for(let i=0;i<ITERATIONS;i++){
   const wCall=randomFromState(state,-1,30);state=wCall.state;
-  const w=wCall.value;
-  const noOutput=w.eq(bv(-1));
-  const within=pos.lt(int(info.length));
-  const choices=[];
+  const w=wCall.value,noOutput=w.eq(bv(-1)),within=pos.lt(int(info.length));
   let expectedW=int(-999),expectedDigit=int(-1);
-  // Build position-indexed expected W/digit values.
   for(let k=info.length-1;k>=0;k--){
-   expectedW=ite(pos.eq(int(k)),int(info[k].w),expectedW);
-   if(info[k].d!==undefined)expectedDigit=ite(pos.eq(int(k)),int(info[k].d),expectedDigit);
+   expectedW=pos.eq(int(k)).ite(int(info[k].w),expectedW);
+   if(info[k].d!==undefined)expectedDigit=pos.eq(int(k)).ite(int(info[k].d),expectedDigit);
   }
-  const wInt=w; // W is represented as a 32-bit bit-vector.
-  const allowed= wInt.eq(bv(-1)) .or(
-    within.and(wInt.eq(expectedW.toBV(32)))
-  );
-  solver.add(allowed);
-  // W=27 consumes one additional random(0,9) call and must match the digit.
+  solver.add(w.eq(bv(-1)).or(within.and(w.eq(expectedW.toBV(32)))));
   const digitCall=transition(state);
   const digitValue=digitCall.raw.zeroExt(32).mul(bv(10,64)).extract(63,32);
   const isDigit=w.eq(bv(27));
   solver.add(isDigit.implies(digitValue.eq(expectedDigit.toBV(32))));
-  state=ite(isDigit,digitCall.state,state);
-  pos=ite(noOutput,pos,pos.add(int(1)));
+  state=isDigit.ite(digitCall.state,state);
+  pos=noOutput.ite(pos,pos.add(int(1)));
   if((i&127)===0){status.textContent="Encoding text constraints: "+(i+1)+"/"+ITERATIONS+" iterations…";await new Promise(r=>setTimeout(r,0));}
  }
  solver.add(pos.eq(int(info.length)));
- status.textContent="Solving. This is a large bit-vector problem and may take several minutes…";
+ status.textContent="Solving constraints. This may take a long time…";
  const result=await solver.check();
  if(String(result)!=="sat")return {result:String(result)};
- const model=solver.model();
- const candidate=BigInt(model.eval(seed).toString());
+ const candidate=BigInt(solver.model().eval(seed).toString());
  return {result:"sat",candidate};
 }
 $("find").onclick=async()=>{
@@ -181,12 +165,11 @@ $("find").onclick=async()=>{
   const file=$("image").files[0],plain=$("plainText").value;
   if(!file)throw Error("Choose an image first.");
   if(!plain.length)throw Error("Paste the generated plain text.");
-  const pixels=await readImage(file);
-  const found=await solve(pixels,plain,status);
-  if(found.result!=="sat"){status.textContent="No seed satisfies both inputs. Check the source image, text, generator settings, and whether the image was altered.";return;}
+  const pixels=await readImage(file),found=await solve(pixels,plain,status);
+  if(found.result!=="sat"){status.textContent="No seed satisfies both inputs. Check the image, text, and generator settings.";return;}
   const signed=BigInt.asIntN(32,found.candidate);
-  if(!replay(signed,pixels,plain)){status.textContent="The solver produced a candidate, but independent replay failed. This indicates a PRNG-model mismatch; the candidate is not verified.";return;}
-  status.textContent="Verified seed: "+signed.toString()+"\nUnsigned 32-bit pattern: "+found.candidate.toString()+"\nImage and generated text both match.";
+  if(!replay(signed,pixels,plain)){status.textContent="A candidate was found, but independent replay failed. The PRNG model may not match the generator.";return;}
+  status.textContent="Verified seed: "+signed.toString()+"\nUnsigned 32-bit pattern: "+found.candidate.toString()+"\nImage and text both match.";
  }catch(e){status.textContent="Error: "+(e?.message||String(e));}
  finally{button.disabled=false;}
 };
