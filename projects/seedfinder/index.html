@@ -1,332 +1,195 @@
-
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Seed Finder</title>
-<link rel="stylesheet" href="/styles.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Catweb Seed Finder</title>
 <style>
-body { color:white; }
-textarea,input {
-  box-sizing:border-box;
-  width:100%;
-  padding:10px;
-  margin:6px 0;
-  background:#292929;
-  color:white;
-  border:1px solid #777;
-  border-radius:4px;
-  font-family:monospace;
-}
-textarea { min-height:180px; resize:vertical; }
-button { cursor:pointer; }
-#progress { overflow-wrap:anywhere; color:#ddd; }
-#results { white-space:pre-wrap; overflow-wrap:anywhere; }
+body{background:linear-gradient(to bottom,#353535,#0D0D0D);background-attachment:fixed;min-height:100vh;font-family:monospace;padding:5px;color:#eee}
+.main{background:linear-gradient(to bottom,#3E3E3EBA,#3E3E3E96);padding:3px 14px 16px;border-radius:16px;box-shadow:0 0 8px #00000060;box-sizing:border-box;margin:5px auto;width:min(900px,96%)}
+h1{color:#fff;font-size:30px}h2{color:#fff;font-size:16px}
+.selections{background:#494949ba;padding:10px;border-radius:4px;margin:10px 0}
+input,textarea{box-sizing:border-box;width:100%;background:#242424;color:#fff;border:1px solid #777;border-radius:4px;padding:9px;font:14px monospace}
+button{background:#535353;color:#fff;border:0;border-radius:4px;padding:10px 20px;font:16px monospace;margin:8px 8px 8px 0}
+button:disabled{opacity:.5}
+.status{white-space:pre-wrap;overflow-wrap:anywhere;background:#202020;padding:10px;border-radius:4px;min-height:42px}
+.small{font-size:12px;color:#bbb}
 </style>
 </head>
 <body>
 <div class="main">
-<h1>Seed Finder</h1>
-<h2>PCG seed recovery experiment</h2>
-<hr>
-
+<h1>Catweb Seed Finder</h1>
+<p>Upload the generated image and paste the actual generated text. The image is resized to 40×40, then both outputs are used to solve for the unknown Luau seed.</p>
 <div class="selections">
-<h2>1. Target image colors</h2>
-<p>Paste all 1,600 hex colors here, separated by spaces, commas, or newlines.</p>
-<textarea id="colors" placeholder="#b470d7&#10;#ba2c98&#10;#56c246"></textarea>
-<p id="colorCount">0 colors detected.</p>
+<h2>Generated image</h2>
+<input id="image" type="file" accept="image/*">
+<p class="small">Any image dimensions are accepted. It is resized to exactly 40×40 before analysis.</p>
 </div>
-
 <div class="selections">
-<h2>2. Verify a known seed</h2>
-<input id="verifySeed" value="8793718454171155" placeholder="Seed">
-<button id="verify">Verify all pixels</button>
+<h2>Generated plain text</h2>
+<textarea id="plainText" rows="7" placeholder="Paste the generated text here. Keep spaces, punctuation, and line breaks unchanged."></textarea>
+<p class="small">Paste the visible output itself, not the logged W numbers. Supported generated characters: a–z, space, digits, -, +, and /.</p>
 </div>
-
 <div class="selections">
-<h2>3. Search for a seed</h2>
-<p>Enter a range to search. Use decimal integers.</p>
-<label>Starting seed</label>
-<input id="startSeed" value="8793718454170000">
-<label>Ending seed</label>
-<input id="endSeed" value="8793718454172000">
-<button id="search">Start search</button>
-<button id="stop" disabled>Stop search</button>
-<p id="progress">Waiting.</p>
+<h2>Recovery</h2>
+<button id="find">Find unknown seed</button>
 </div>
-
 <div class="selections">
-<h2>Results</h2>
-<pre id="results">No results yet.</pre>
+<h2>Result</h2>
+<div id="status" class="status">Waiting for image and plain text.</div>
 </div>
-
-<a href="/games/">Back to Games</a>
-<a href="/">Home</a>
 </div>
+<script type="module">
+import { init } from "https://cdn.jsdelivr.net/npm/z3-solver@4.15.4/build/z3-built.js";
 
-<script>
-const $ = id => document.getElementById(id);
+const $=id=>document.getElementById(id);
+const MASK=(1n<<64n)-1n, MUL=6364136223846793005n, INC=105n;
+const ITERATIONS=2000;
 
-let searching = false;
-
-function parseColors() {
-  const input = $("colors").value;
-  const matches = [...input.matchAll(/#?([0-9a-fA-F]{6})\b/g)];
-
-  return matches.map(match => {
-    const hex = match[1];
-    return [
-      parseInt(hex.slice(0,2),16),
-      parseInt(hex.slice(2,4),16),
-      parseInt(hex.slice(4,6),16)
-    ];
-  });
-}
-
-function createPCG(seed) {
-  const MASK = (1n << 64n) - 1n;
-  let state = 0n;
-
-  function next() {
-    const old = state;
-    state = (
-      old * 6364136223846793005n + 105n
-    ) & MASK;
-
-    const x = Number(
-      (((old >> 18n) ^ old) >> 27n) & 0xffffffffn
-    ) >>> 0;
-
-    const rot = Number(old >> 59n);
-
-    return (
-      (x >>> rot) |
-      (x << ((-rot) & 31))
-    ) >>> 0;
-  }
-
-  // Luau-style PCG initialization
-  next();
-  state = (state + BigInt(seed)) & MASK;
-  next();
-
-  return function(min, max) {
-    const range = BigInt(max - min + 1);
-    return min + Number(
-      (range * BigInt(next())) >> 32n
-    );
+function readImage(file){
+ return new Promise((resolve,reject)=>{
+  const img=new Image(),url=URL.createObjectURL(file);
+  img.onload=()=>{
+   const c=document.createElement("canvas");c.width=c.height=40;
+   const x=c.getContext("2d",{willReadFrequently:true});
+   x.imageSmoothingEnabled=false;
+   // Stretch the complete source image to 40×40, as requested.
+   x.drawImage(img,0,0,40,40);
+   const d=x.getImageData(0,0,40,40).data,a=[];
+   for(let i=0;i<1600;i++)a.push([d[i*4],d[i*4+1],d[i*4+2]]);
+   URL.revokeObjectURL(url);resolve(a);
   };
+  img.onerror=()=>{URL.revokeObjectURL(url);reject(Error("Could not read image."));};
+  img.src=url;
+ });
 }
-
-function generateImage(seed, count) {
-  const random = createPCG(seed);
-  const pixels = [];
-
-  for (let i = 0; i < count; i++) {
-    pixels.push([
-      random(0,255),
-      random(0,255),
-      random(0,255)
-    ]);
-  }
-
-  return pixels;
+function charInfo(ch){
+ if(ch===" ")return {w:0};
+ if(ch>="a"&&ch<="z")return {w:ch.charCodeAt(0)-96};
+ if(ch>="0"&&ch<="9")return {w:27,d:Number(ch)};
+ if(ch==="-")return {w:28};
+ if(ch==="+")return {w:29};
+ if(ch==="/")return {w:30};
+ throw Error("Unsupported character "+JSON.stringify(ch)+". The generated text must use lowercase a–z, spaces, digits, -, +, or /.");
 }
-
-function comparePixels(expected, actual) {
-  let matchingChannels = 0;
-  let totalError = 0;
-  let firstMismatch = null;
-
-  for (let i = 0; i < expected.length; i++) {
-    for (let c = 0; c < 3; c++) {
-      const difference = Math.abs(
-        expected[i][c] - actual[i][c]
-      );
-
-      totalError += difference;
-
-      if (difference === 0) {
-        matchingChannels++;
-      } else if (firstMismatch === null) {
-        firstMismatch = {
-          pixel: i + 1,
-          channel: ["R","G","B"][c],
-          expected: expected[i][c],
-          actual: actual[i][c]
-        };
-      }
-    }
-  }
-
-  return {
-    matchingChannels,
-    totalChannels: expected.length * 3,
-    totalError,
-    firstMismatch
-  };
+function replay(seed,pixels,plain){
+ let state=0n;
+ function next(){
+  const old=state;state=(old*MUL+INC)&MASK;
+  const x=Number((((old>>18n)^old)>>27n)&0xffffffffn)>>>0,rot=Number(old>>59n);
+  return ((x>>>rot)|(x<<((-rot)&31)))>>>0;
+ }
+ next();state=(state+BigInt.asIntN(32,seed))&MASK;next();
+ function rnd(min,max){return min+Number((BigInt(max-min+1)*BigInt(next()))>>32n);}
+ for(let i=0;i<1600;i++)for(let c=0;c<3;c++)if(rnd(0,255)!==pixels[i][c])return false;
+ let out="";
+ for(let i=0;i<ITERATIONS;i++){
+  const w=rnd(-1,30);
+  if(w===-1)continue;
+  if(w===0)out+=" ";
+  else if(w<=26)out+=String.fromCharCode(96+w);
+  else if(w===27)out+=String(rnd(0,9));
+  else if(w===28)out+="-";
+  else if(w===29)out+="+";
+  else out+="/";
+ }
+ return out===plain;
 }
+async function solve(pixels,plain,status){
+ if(plain.length>ITERATIONS)throw Error("The text is longer than 2,000 characters, so it cannot come from this generator.");
+ const info=[...plain].map(charInfo);
+ status.textContent="Loading mathematical solver…";
+ const Z3=await init();
+ const ctx=Z3.Context("catweb_seedfinder");
+ const {Solver,BitVec,BitVecVal,Int,IntVal}=ctx;
+ const solver=new Solver();
+ const seed=BitVec.const("seed",32);
+ const bv=(n,w=32)=>BitVecVal(BigInt(n).toString(),w);
+ const int=n=>IntVal(n);
+ const ite=(cond,a,b)=>cond.ite(a,b);
+ let state=bv(0,64);
+ const mul=bv(MUL,64),inc=bv(INC,64);
+ function transition(old){
+  const next=old.mul(mul).add(inc);
+  const shifted=old.lshr(18).xor(old).lshr(27);
+  const x=shifted.extract(31,0),rot=old.extract(63,59);
+  const right=x.lshr(rot);
+  const left=x.shl(bv(0,32).sub(rot).extract(4,0));
+  return {raw:right.bvor(left),state:next};
+ }
+ function randomFromState(st,min,max){
+  const t=transition(st),range=BigInt(max-min+1);
+  const product=t.raw.zeroExt(32).mul(bv(range,64));
+  return {value:product.extract(63,32).add(bv(min)),state:t.state};
+ }
+ // Luau's seed argument is a signed 32-bit integer sign-extended into PCG state.
+ let warm=transition(state);state=warm.state;
+ state=state.add(seed.signExt(32));
+ warm=transition(state);state=warm.state;
 
-function showComparison(seed, expected) {
-  const generated = generateImage(seed, expected.length);
-  const result = comparePixels(expected, generated);
-
-  const percentage = (
-    result.matchingChannels /
-    result.totalChannels * 100
-  ).toFixed(4);
-
-  $("results").textContent =
-    "Seed: " + seed + "\n" +
-    "Pixels: " + expected.length + "\n" +
-    "Matching channels: " +
-      result.matchingChannels + "/" +
-      result.totalChannels + "\n" +
-    "Accuracy: " + percentage + "%\n" +
-    "Total RGB error: " + result.totalError + "\n" +
-    "First mismatch: " +
-      (result.firstMismatch
-        ? JSON.stringify(result.firstMismatch)
-        : "None — exact match!");
-
-  return result;
+ // The image consumes 4,800 random(0,255) calls before text generation.
+ for(let i=0;i<1600;i++){
+  for(let c=0;c<3;c++){
+   const t=transition(state);state=t.state;
+   const v=pixels[i][c],lo=BigInt(v)*16777216n,hi=BigInt(v+1)*16777216n-1n;
+   const raw=t.raw.zeroExt(32);
+   solver.add(raw.uge(bv(lo,64)));
+   solver.add(raw.ule(bv(hi,64)));
+  }
+  if((i&127)===0){status.textContent="Encoding image constraints: "+(i+1)+"/1600 pixels…";await new Promise(r=>setTimeout(r,0));}
+ }
+ // Match the plain text while allowing invisible W=-1 iterations.
+ // Each iteration either emits nothing, or must emit the next expected character.
+ let pos=int(0);
+ for(let i=0;i<ITERATIONS;i++){
+  const wCall=randomFromState(state,-1,30);state=wCall.state;
+  const w=wCall.value;
+  const noOutput=w.eq(bv(-1));
+  const within=pos.lt(int(info.length));
+  const choices=[];
+  let expectedW=int(-999),expectedDigit=int(-1);
+  // Build position-indexed expected W/digit values.
+  for(let k=info.length-1;k>=0;k--){
+   expectedW=ite(pos.eq(int(k)),int(info[k].w),expectedW);
+   if(info[k].d!==undefined)expectedDigit=ite(pos.eq(int(k)),int(info[k].d),expectedDigit);
+  }
+  const wInt=w; // W is represented as a 32-bit bit-vector.
+  const allowed= wInt.eq(bv(-1)) .or(
+    within.and(wInt.eq(expectedW.toBV(32)))
+  );
+  solver.add(allowed);
+  // W=27 consumes one additional random(0,9) call and must match the digit.
+  const digitCall=transition(state);
+  const digitValue=digitCall.raw.zeroExt(32).mul(bv(10,64)).extract(63,32);
+  const isDigit=w.eq(bv(27));
+  solver.add(isDigit.implies(digitValue.eq(expectedDigit.toBV(32))));
+  state=ite(isDigit,digitCall.state,state);
+  pos=ite(noOutput,pos,pos.add(int(1)));
+  if((i&127)===0){status.textContent="Encoding text constraints: "+(i+1)+"/"+ITERATIONS+" iterations…";await new Promise(r=>setTimeout(r,0));}
+ }
+ solver.add(pos.eq(int(info.length)));
+ status.textContent="Solving. This is a large bit-vector problem and may take several minutes…";
+ const result=await solver.check();
+ if(String(result)!=="sat")return {result:String(result)};
+ const model=solver.model();
+ const candidate=BigInt(model.eval(seed).toString());
+ return {result:"sat",candidate};
 }
-
-$("colors").addEventListener("input", () => {
-  const colors = parseColors();
-  $("colorCount").textContent =
-    colors.length + " colors detected. " +
-    (colors.length === 1600
-      ? "Correct 40×40 size."
-      : "Expected 1600.");
-});
-
-$("verify").addEventListener("click", () => {
-  try {
-    const colors = parseColors();
-    const seed = BigInt($("verifySeed").value.trim());
-
-    if (colors.length !== 1600) {
-      $("results").textContent =
-        "Expected 1600 colors, found " + colors.length + ".";
-      return;
-    }
-
-    showComparison(seed, colors);
-  } catch (error) {
-    $("results").textContent = "Error: " + error.message;
-  }
-});
-
-$("stop").addEventListener("click", () => {
-  searching = false;
-  $("progress").textContent = "Stopping...";
-});
-
-$("search").addEventListener("click", async () => {
-  if (searching) return;
-
-  let start, end;
-
-  try {
-    start = BigInt($("startSeed").value.trim());
-    end = BigInt($("endSeed").value.trim());
-  } catch {
-    $("progress").textContent = "Invalid seed range.";
-    return;
-  }
-
-  if (start < 0n || end < start) {
-    $("progress").textContent = "Invalid range.";
-    return;
-  }
-
-  const expected = parseColors();
-
-  if (expected.length !== 1600) {
-    $("progress").textContent =
-      "You need exactly 1600 colors before searching.";
-    return;
-  }
-
-  searching = true;
-  $("search").disabled = true;
-  $("stop").disabled = false;
-
-  const total = end - start + 1n;
-  const started = performance.now();
-  let tested = 0n;
-  let found = false;
-
-  $("results").textContent = "Searching...";
-
-  // First 12 pixels are used as a fast rejection filter.
-  const filterLength = 12;
-
-  try {
-    for (
-      let candidate = start;
-      candidate <= end && searching;
-      candidate++
-    ) {
-      const generated = generateImage(candidate, filterLength);
-
-      let possible = true;
-
-      for (let i = 0; i < filterLength && possible; i++) {
-        for (let c = 0; c < 3; c++) {
-          if (generated[i][c] !== expected[i][c]) {
-            possible = false;
-            break;
-          }
-        }
-      }
-
-      tested++;
-
-      if (possible) {
-        const result = showComparison(candidate, expected);
-
-        if (result.matchingChannels === 4800) {
-          found = true;
-          searching = false;
-          $("progress").textContent =
-            "Exact seed found: " + candidate;
-          break;
-        }
-      }
-
-      if (tested % 500n === 0n) {
-        const elapsed = (performance.now() - started) / 1000;
-        const speed = Number(tested) / Math.max(elapsed, 0.001);
-
-        $("progress").textContent =
-          "Tested: " + tested.toString() +
-          " / " + total.toString() +
-          "\nProgress: " +
-          (Number(tested) / Number(total) * 100).toFixed(6) +
-          "%\nSpeed: " + speed.toFixed(0) +
-          " candidates/second";
-
-        await new Promise(resolve => setTimeout(resolve, 0));
-      }
-    }
-  } catch (error) {
-    $("progress").textContent = "Search error: " + error.message;
-  }
-
-  if (!found && searching) {
-    $("progress").textContent = "Search completed. No exact seed found.";
-  } else if (!found) {
-    $("progress").textContent +=
-      "\nTested " + tested.toString() + " candidates.";
-  }
-
-  searching = false;
-  $("search").disabled = false;
-  $("stop").disabled = true;
-});
+$("find").onclick=async()=>{
+ const button=$("find"),status=$("status");button.disabled=true;
+ try{
+  const file=$("image").files[0],plain=$("plainText").value;
+  if(!file)throw Error("Choose an image first.");
+  if(!plain.length)throw Error("Paste the generated plain text.");
+  const pixels=await readImage(file);
+  const found=await solve(pixels,plain,status);
+  if(found.result!=="sat"){status.textContent="No seed satisfies both inputs. Check the source image, text, generator settings, and whether the image was altered.";return;}
+  const signed=BigInt.asIntN(32,found.candidate);
+  if(!replay(signed,pixels,plain)){status.textContent="The solver produced a candidate, but independent replay failed. This indicates a PRNG-model mismatch; the candidate is not verified.";return;}
+  status.textContent="Verified seed: "+signed.toString()+"\nUnsigned 32-bit pattern: "+found.candidate.toString()+"\nImage and generated text both match.";
+ }catch(e){status.textContent="Error: "+(e?.message||String(e));}
+ finally{button.disabled=false;}
+};
 </script>
 </body>
 </html>
