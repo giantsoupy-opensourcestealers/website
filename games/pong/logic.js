@@ -71,9 +71,9 @@ function think() {
     vyp = 0
     yp = 0
   }
-  if (lxb > 50 && xb < 50 && fsbug == 0) {
+  if (lxb > 50 && xb < 50 && fsbug < 10) {
     xb = 55
-    fsbug = 1
+    fsbug = fsbug+1
   } else if (lxb > 50 && xb < 50 ) {
     fsbug = 0
   }
